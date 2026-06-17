@@ -1,0 +1,22 @@
+# Virtual environment
+venv/
+.env
+
+# Weights and Datasets
+# Allow .pt model (under 50MB) but ignore openvino export which is ~100MB
+violence_model_openvino_model/
+*.onnx
+*.xml
+*.bin
+runs/
+datasets/
+Crowd/
+custom_violence/
+dataset_yolo/
+*.mp4
+*.avi
+incident_history.csv
+
+# OS files
+.DS_Store
+__pycache__/
