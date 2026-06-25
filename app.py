@@ -23,18 +23,6 @@ st.set_page_config(
 st.markdown(
     """
 <style>
-    /* Global Background */
-    .stApp {
-        background-color: #0e1117;
-        color: #c9d1d9;
-    }
-
-    /* Sidebar Styling */
-    section[data-testid="stSidebar"] {
-        background-color: #161b22;
-        border-right: 1px solid #30363d;
-    }
-    
     /* Headers */
     h1, h2, h3 {
         color: #58a6ff; /* Cyber blue */
@@ -196,24 +184,28 @@ def draw_violence_boxes(frame, boxes):
 
 
 @st.cache_resource
-def load_model():
+def load_model(device="cpu"):
     try:
         if os.path.exists("violence_model_openvino_model"):
-            violence_model = YOLO("violence_model_openvino_model")
+            violence_model = YOLO("violence_model_openvino_model", task="detect")
         else:
-            violence_model = YOLO("violence_model.pt")
+            violence_model = YOLO("violence_model.pt", task="detect")
+        
+        # Warm up & compile the model for the selected device
+        dummy_frame = np.zeros((640, 640, 3), dtype=np.uint8)
+        violence_model.predict(dummy_frame, device=device, verbose=False)
         return violence_model
     except Exception as e:
         st.error(f"Error loading model: {e}")
         return None
 
 
-def process_frame(frame, violence_model, conf_threshold):
+def process_frame(frame, violence_model, conf_threshold, device="cpu"):
     annotated_frame = frame.copy()
 
     # Violence Detection
     violence_results = violence_model.predict(
-        frame, conf=conf_threshold, imgsz=frame.shape[:2], verbose=False
+        frame, conf=conf_threshold, imgsz=640, device=device, verbose=False
     )
 
     max_violence_conf = 0.0
@@ -248,6 +240,27 @@ def main():
 
         st.markdown("---")
 
+        # Detect available OpenVINO devices
+        available_devices = ["CPU"]
+        try:
+            import openvino as ov
+            core = ov.Core()
+            if "GPU" in core.available_devices:
+                available_devices.append("Intel GPU")
+        except Exception:
+            pass
+
+        # If Intel GPU is available, make it the default by reversing options
+        device_options = available_devices[::-1] if "Intel GPU" in available_devices else available_devices
+        device_option = st.selectbox(
+            "💻 Inference Device",
+            device_options,
+            index=0
+        )
+        device = "intel:gpu" if device_option == "Intel GPU" else "cpu"
+
+        st.markdown("---")
+
         confidence_threshold = st.slider(
             "🎯 Detection Sensitivity", 0.0, 1.0, 0.75, 0.05
         )
@@ -274,7 +287,7 @@ def main():
         st.title("AlertaVision AI Dashboard")
         st.caption("Real-time Violence Detection & Crowd Monitoring System")
     with col_header_2:
-        violence_model = load_model()
+        violence_model = load_model(device)
         if violence_model:
             st.success("✅ AI Model Active")
         else:
@@ -327,95 +340,95 @@ def main():
     process_interval = 3  # Process every N frames
 
     if mode == "Live Monitor":
-        # --- Processing Loop (Live) ---
         if cap is not None and cap.isOpened():
             frame_count = 0
             violence_end_time = None
             last_logged_time = None
             last_violence_boxes = []
 
-            while cap.isOpened():
-                if stop_button:
-                    break
+            try:
+                while cap.isOpened():
+                    if stop_button:
+                        break
 
-                ret, frame = cap.read()
-                if not ret:
-                    st.warning("Video stream interrupted.")
-                    break
+                    ret, frame = cap.read()
+                    if not ret:
+                        st.warning("Video stream interrupted.")
+                        break
 
-                frame_count += 1
+                    frame_count += 1
 
-                # Inference Skip Logic
-                if frame_count % process_interval == 0:
-                    processed_frame, max_v_conf, v_boxes = process_frame(
-                        frame, violence_model, confidence_threshold
-                    )
-                    last_violence_boxes = v_boxes
-
-                    # Logic for Alerts
-                    if max_v_conf > 0:
-                        violence_end_time = (
-                            datetime.datetime.now() + datetime.timedelta(seconds=5)
+                    # Inference Skip Logic
+                    if frame_count % process_interval == 0:
+                        processed_frame, max_v_conf, v_boxes = process_frame(
+                            frame, violence_model, confidence_threshold, device=device
                         )
+                        last_violence_boxes = v_boxes
 
-                        # Logging
-                        current_time = datetime.datetime.now()
-                        if (
-                            last_logged_time is None
-                            or (current_time - last_logged_time).total_seconds() > 5
-                        ):
-                            log_incident("Violence Detected")
-                            last_logged_time = current_time
-                else:
-                    processed_frame = frame
+                        # Logic for Alerts
+                        if max_v_conf > 0:
+                            violence_end_time = (
+                                datetime.datetime.now() + datetime.timedelta(seconds=5)
+                            )
 
-                # Draw overlay
-                processed_frame = draw_violence_boxes(
-                    processed_frame, last_violence_boxes
-                )
+                            # Logging
+                            current_time = datetime.datetime.now()
+                            if (
+                                last_logged_time is None
+                                or (current_time - last_logged_time).total_seconds() > 5
+                            ):
+                                log_incident("Violence Detected")
+                                last_logged_time = current_time
+                    else:
+                        processed_frame = frame
 
-                # Display Updates
-
-                # 1. Video
-                display_frame = resize_with_padding(processed_frame, (1200, 900))
-                video_placeholder.image(
-                    cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB),
-                    channels="RGB",
-                    use_container_width=True,
-                )
-
-                # 3. Status Alert
-                if violence_end_time and datetime.datetime.now() < violence_end_time:
-                    alert_status_placeholder.markdown(
-                        """
-                        <div class="alert-danger">
-                            ⚠️ VIOLENCE DETECTED
-                        </div>
-                    """,
-                        unsafe_allow_html=True,
-                    )
-                else:
-                    alert_status_placeholder.markdown(
-                        """
-                        <div class="alert-normal">
-                            ✅ MONITORING ACTIVE
-                        </div>
-                    """,
-                        unsafe_allow_html=True,
+                    # Draw overlay
+                    processed_frame = draw_violence_boxes(
+                        processed_frame, last_violence_boxes
                     )
 
-                # 4. History Log
-                df_history = load_history()
-                if not df_history.empty:
-                    history_placeholder.dataframe(
-                        df_history.sort_values(by="Timestamp", ascending=False).head(5),
-                        hide_index=True,
+                    # Display Updates
+
+                    # 1. Video
+                    display_frame = resize_with_padding(processed_frame, (1200, 900))
+                    video_placeholder.image(
+                        cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB),
+                        channels="RGB",
                         use_container_width=True,
                     )
-                else:
-                    history_placeholder.info("No incidents recorded.")
 
-            cap.release()
+                    # 3. Status Alert
+                    if violence_end_time and datetime.datetime.now() < violence_end_time:
+                        alert_status_placeholder.markdown(
+                            """
+                            <div class="alert-danger">
+                                ⚠️ VIOLENCE DETECTED
+                            </div>
+                        """,
+                            unsafe_allow_html=True,
+                        )
+                    else:
+                        alert_status_placeholder.markdown(
+                            """
+                            <div class="alert-normal">
+                                ✅ MONITORING ACTIVE
+                            </div>
+                        """,
+                            unsafe_allow_html=True,
+                        )
+
+                    # 4. History Log
+                    df_history = load_history()
+                    if not df_history.empty:
+                        history_placeholder.dataframe(
+                            df_history.sort_values(by="Timestamp", ascending=False).head(5),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                    else:
+                        history_placeholder.info("No incidents recorded.")
+            finally:
+                cap.release()
 
     elif mode == "Video Feed":
 
@@ -448,96 +461,96 @@ def main():
                 progress_bar = st.progress(0)
                 status_text = st.empty()
 
-                # Use a loading spinner while frame processing is happening
                 with st.spinner("Processing video frame by frame. Please wait..."):
                     frame_idx = 0
                     last_logged_time = None
                     violence_end_time = None
 
-                    while cap.isOpened():
-                        ret, frame = cap.read()
-                        if not ret:
-                            break
+                    try:
+                        while cap.isOpened():
+                            ret, frame = cap.read()
+                            if not ret:
+                                break
 
-                        # Process every single frame through custom YOLOv8 model
-                        processed_frame, max_v_conf, v_boxes = process_frame(
-                            frame, violence_model, confidence_threshold
-                        )
-
-                        # Draw bounding boxes using newly added cvzone
-                        processed_frame = draw_violence_boxes(processed_frame, v_boxes)
-
-                        # Write the frame with cvzones to output video
-                        out.write(processed_frame)
-
-                        # Update the dashboard with the processed frame
-                        display_frame = resize_with_padding(
-                            processed_frame, (1200, 900)
-                        )
-                        video_placeholder.image(
-                            cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB),
-                            channels="RGB",
-                            use_container_width=True,
-                        )
-
-                        # Handle alerts and logging
-                        if max_v_conf > 0:
-                            violence_end_time = (
-                                datetime.datetime.now() + datetime.timedelta(seconds=5)
-                            )
-                            current_time = datetime.datetime.now()
-                            if (
-                                last_logged_time is None
-                                or (current_time - last_logged_time).total_seconds() > 5
-                            ):
-                                log_incident("Violence Detected")
-                                last_logged_time = current_time
-
-                        # Status Alert update
-                        if (
-                            violence_end_time
-                            and datetime.datetime.now() < violence_end_time
-                        ):
-                            alert_status_placeholder.markdown(
-                                """
-                                <div class="alert-danger">
-                                    ⚠️ VIOLENCE DETECTED
-                                </div>
-                            """,
-                                unsafe_allow_html=True,
-                            )
-                        else:
-                            alert_status_placeholder.markdown(
-                                """
-                                <div class="alert-normal">
-                                    ✅ PROCESSING VIDEO
-                                </div>
-                            """,
-                                unsafe_allow_html=True,
+                            # Process every single frame through custom YOLOv8 model
+                            processed_frame, max_v_conf, v_boxes = process_frame(
+                                frame, violence_model, confidence_threshold, device=device
                             )
 
-                        # Update History Log
-                        df_history = load_history()
-                        if not df_history.empty:
-                            history_placeholder.dataframe(
-                                df_history.sort_values(
-                                    by="Timestamp", ascending=False
-                                ).head(5),
-                                hide_index=True,
+                            # Draw bounding boxes using newly added cvzone
+                            processed_frame = draw_violence_boxes(processed_frame, v_boxes)
+
+                            # Write the frame with cvzones to output video
+                            out.write(processed_frame)
+
+                            # Update the dashboard with the processed frame
+                            display_frame = resize_with_padding(
+                                processed_frame, (1200, 900)
+                            )
+                            video_placeholder.image(
+                                cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB),
+                                channels="RGB",
                                 use_container_width=True,
                             )
-                        else:
-                            history_placeholder.info("No incidents recorded.")
 
-                        frame_idx += 1
-                        if total_frames > 0:
-                            progress_bar.progress(min(frame_idx / total_frames, 1.0))
-                            status_text.text(
-                                f"Processed frame {frame_idx}/{total_frames}"
-                            )
+                            # Handle alerts and logging
+                            if max_v_conf > 0:
+                                violence_end_time = (
+                                    datetime.datetime.now() + datetime.timedelta(seconds=5)
+                                )
+                                current_time = datetime.datetime.now()
+                                if (
+                                    last_logged_time is None
+                                    or (current_time - last_logged_time).total_seconds() > 5
+                                ):
+                                    log_incident("Violence Detected")
+                                    last_logged_time = current_time
 
-                cap.release()
-                out.release()
+                            # Status Alert update
+                            if (
+                                violence_end_time
+                                and datetime.datetime.now() < violence_end_time
+                            ):
+                                alert_status_placeholder.markdown(
+                                    """
+                                    <div class="alert-danger">
+                                        ⚠️ VIOLENCE DETECTED
+                                    </div>
+                                """,
+                                    unsafe_allow_html=True,
+                                )
+                            else:
+                                alert_status_placeholder.markdown(
+                                    """
+                                    <div class="alert-normal">
+                                        ✅ PROCESSING VIDEO
+                                    </div>
+                                """,
+                                    unsafe_allow_html=True,
+                                )
+
+                            # Update History Log
+                            df_history = load_history()
+                            if not df_history.empty:
+                                history_placeholder.dataframe(
+                                    df_history.sort_values(
+                                        by="Timestamp", ascending=False
+                                    ).head(5),
+                                    hide_index=True,
+                                    use_container_width=True,
+                                )
+                            else:
+                                history_placeholder.info("No incidents recorded.")
+
+                            frame_idx += 1
+                            if total_frames > 0:
+                                progress_bar.progress(min(frame_idx / total_frames, 1.0))
+                                status_text.text(
+                                    f"Processed frame {frame_idx}/{total_frames}"
+                                )
+                    finally:
+                        cap.release()
+                        out.release()
 
                 progress_bar.empty()
                 status_text.empty()
